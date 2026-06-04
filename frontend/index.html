@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Content Scanner</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#0d1117;--surface:#161b22;--surface2:#21262d;--border:#30363d;
+  --text:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--accent2:#3fb950;
+  --warn:#f85149;--caution:#d29922;--info:#58a6ff;
+  --safe:#3fb950;--unsafe:#f85149;
+  --radius:8px;--gap:16px;
+}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:14px;min-height:100vh}
+a{color:var(--accent);text-decoration:none}
+
+/* ── Layout ── */
+.layout{display:grid;grid-template-columns:320px 1fr;grid-template-rows:56px 1fr;height:100vh;overflow:hidden}
+.topbar{grid-column:1/-1;display:flex;align-items:center;gap:12px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);z-index:10}
+.topbar .logo{font-weight:700;font-size:16px;letter-spacing:.5px}
+.topbar .logo span{color:var(--accent)}
+.topbar .model-badge{margin-left:auto;background:var(--surface2);border:1px solid var(--border);border-radius:20px;padding:4px 12px;font-size:12px;color:var(--muted)}
+.sidebar{background:var(--surface);border-right:1px solid var(--border);overflow-y:auto;display:flex;flex-direction:column}
+.main{overflow-y:auto;padding:var(--gap)}
+
+/* ── Comparison grid ── */
+.comparison-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--gap)}
+.model-col{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.model-col-header{display:flex;align-items:center;gap:8px;padding:10px 14px;background:var(--surface2);border-bottom:1px solid var(--border);font-size:13px;font-weight:600}
+.model-col-body{padding:14px}
+.model-col.pending-col{opacity:.5}
+@media(max-width:900px){.comparison-grid{grid-template-columns:1fr}}
+
+/* ── Upload zone ── */
+.upload-area{border:2px dashed var(--border);border-radius:var(--radius);padding:40px 20px;text-align:center;cursor:pointer;transition:all .2s;margin-bottom:var(--gap);position:relative}
+.upload-area:hover,.upload-area.drag-over{border-color:var(--accent);background:rgba(88,166,255,.05)}
+.upload-area .icon{font-size:40px;margin-bottom:12px;display:block}
+.upload-area .title{font-size:16px;font-weight:600;margin-bottom:6px}
+.upload-area .hint{color:var(--muted);font-size:13px;line-height:1.6}
+.upload-area input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer}
+
+/* ── Progress ── */
+.progress-wrap{margin-bottom:var(--gap);display:none}
+.progress-wrap.visible{display:block}
+.progress-label{display:flex;justify-content:space-between;margin-bottom:6px;font-size:13px}
+.progress-bar-bg{background:var(--surface2);border-radius:4px;height:6px;overflow:hidden}
+.progress-bar{height:100%;background:var(--accent);width:0;transition:width .2s;border-radius:4px}
+.status-msg{margin-top:8px;color:var(--muted);font-size:13px;display:flex;align-items:center;gap:8px}
+.spinner{width:14px;height:14px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;flex-shrink:0}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── Sidebar items ── */
+.sidebar-header{padding:14px 16px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;border-bottom:1px solid var(--border)}
+.scan-item{padding:12px 16px;border-bottom:1px solid var(--border);cursor:pointer;transition:background .15s;display:flex;align-items:flex-start;gap:8px}
+.scan-item:hover{background:var(--surface2)}
+.scan-item.active{background:rgba(88,166,255,.1);border-left:3px solid var(--accent)}
+.scan-item .si-body{flex:1;min-width:0;overflow:hidden}
+.scan-item .si-name{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:4px}
+.scan-item .si-meta{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+.scan-item .si-del{flex-shrink:0;background:none;border:none;cursor:pointer;color:var(--muted);font-size:15px;line-height:1;padding:2px 4px;border-radius:4px;opacity:0;transition:opacity .15s,color .15s}
+.scan-item:hover .si-del{opacity:1}
+.scan-item .si-del:hover{color:var(--warn)}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600}
+.badge.safe{background:rgba(63,185,80,.15);color:var(--safe)}
+.badge.unsafe{background:rgba(248,81,73,.15);color:var(--unsafe)}
+.badge.pending{background:rgba(88,166,255,.15);color:var(--accent)}
+.badge.error{background:rgba(210,153,34,.15);color:var(--caution)}
+.badge.neutral{background:rgba(139,148,158,.15);color:#e6edf3;font-size:.8rem;font-weight:600}
+.badge.sm{font-size:10px;padding:1px 6px}
+
+/* ── Result panel ── */
+.result-panel{display:none}
+.result-panel.visible{display:block}
+.empty-state{text-align:center;padding:80px 20px;color:var(--muted)}
+.empty-state .icon{font-size:48px;margin-bottom:16px;display:block}
+
+.panel-header{display:flex;align-items:center;gap:12px;margin-bottom:var(--gap)}
+.panel-header .ph-title{font-size:18px;font-weight:700;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.panel-header .ph-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.btn-clear{margin-left:auto;flex-shrink:0;background:var(--surface2);border:1px solid var(--border);color:var(--warn);padding:5px 12px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:5px;transition:all .15s}
+.btn-clear:hover{background:rgba(248,81,73,.1);border-color:var(--warn)}
+.btn-clear:disabled{opacity:.4;cursor:not-allowed}
+
+/* ── Media preview ── */
+.media-wrap{position:relative;margin-bottom:var(--gap);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;max-height:480px;display:flex;align-items:center;justify-content:center}
+.media-wrap img{max-width:100%;max-height:480px;display:block}
+.media-wrap video{max-width:100%;max-height:480px;display:block}
+.bbox-canvas{position:absolute;top:0;left:0;pointer-events:none}
+.no-preview{padding:60px;color:var(--muted);font-size:13px;text-align:center}
+
+/* ── Grid of cards ── */
+.cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:var(--gap);margin-bottom:var(--gap)}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px}
+.section-card{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.card-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);margin-bottom:8px}
+.card-title{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin-bottom:12px;display:flex;align-items:center;gap:8px}
+
+/* ── NSFW gauge ── */
+.gauge-wrap{margin:8px 0}
+.gauge-track{background:var(--surface2);border-radius:4px;height:8px;overflow:hidden;margin:4px 0}
+.gauge-fill{height:100%;border-radius:4px;transition:width .4s}
+.gauge-label{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+
+/* ── Objects list ── */
+.obj-row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)}
+.obj-row:last-child{border:none}
+.obj-label{flex:1;font-size:13px;font-weight:500}
+.obj-conf{font-size:12px;color:var(--muted);white-space:nowrap}
+.obj-bar-bg{flex:0 0 80px;background:var(--surface2);border-radius:3px;height:4px;overflow:hidden}
+.obj-bar{height:100%;background:var(--accent);border-radius:3px}
+.obj-dot{width:10px;height:10px;border-radius:2px;flex-shrink:0}
+
+/* ── PII tags ── */
+.tag-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.tag{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:3px 10px;font-size:12px}
+.tag.warn{background:rgba(248,81,73,.1);border-color:rgba(248,81,73,.3);color:var(--warn)}
+.tag.ok{background:rgba(63,185,80,.08);border-color:rgba(63,185,80,.2);color:var(--safe)}
+
+/* ── OCR / Text ── */
+.ocr-text{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:12px;font-family:'SFMono-Regular',Consolas,monospace;font-size:12px;line-height:1.6;max-height:200px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;color:var(--text)}
+
+/* ── Video summary ── */
+.video-summary{font-size:13px;line-height:1.7;color:var(--text)}
+
+/* ── Child safety ── */
+.cs-indicator{display:flex;align-items:center;gap:10px;padding:10px;border-radius:6px}
+.cs-indicator.none{background:rgba(63,185,80,.08);border:1px solid rgba(63,185,80,.2)}
+.cs-indicator.low{background:rgba(210,153,34,.08);border:1px solid rgba(210,153,34,.2)}
+.cs-indicator.high{background:rgba(248,81,73,.12);border:1px solid rgba(248,81,73,.3)}
+.cs-icon{font-size:22px}
+.cs-text .cs-level{font-weight:700;font-size:13px}
+.cs-text .cs-reason{font-size:12px;color:var(--muted);margin-top:2px}
+
+/* ── JSON toggle ── */
+.json-toggle{cursor:pointer;color:var(--accent);font-size:12px;margin-bottom:8px;display:inline-flex;align-items:center;gap:4px}
+.json-block{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:12px;font-family:monospace;font-size:11px;line-height:1.5;max-height:300px;overflow:auto;display:none;white-space:pre}
+.json-block.open{display:block}
+
+/* ── Scrollbars ── */
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
+
+/* ── Upload limit note ── */
+.limit-note{font-size:11px;color:var(--muted);margin-top:4px}
+
+@media(max-width:768px){
+  .layout{grid-template-columns:1fr;grid-template-rows:56px auto 1fr}
+  .sidebar{max-height:200px}
+}
+</style>
+</head>
+<body>
+
+<div class="layout">
+
+  <!-- Top bar -->
+  <header class="topbar">
+    <div class="logo">Content Scanner<span style="color:var(--muted)">-</span></div>
+    <span style="color:var(--muted);font-size:13px;line-height:1.5">Media analysis comparison powered by AWS services<br><span style="font-size:11px">for details contact Arik Yakir</span></span>
+    <div class="model-badge">Nova 2 Lite &amp; Rekognition</div>
+  </header>
+
+  <!-- Sidebar: recent scans -->
+  <aside class="sidebar">
+    <div class="sidebar-header">Recent Scans</div>
+    <div id="scan-list"><div style="padding:20px 16px;color:var(--muted);font-size:13px">Loading…</div></div>
+  </aside>
+
+  <!-- Main content -->
+  <main class="main">
+
+      <!-- Comparison mode notice -->
+    <div style="display:flex;align-items:center;gap:8px;padding:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:var(--gap);font-size:13px;color:var(--muted)">
+            🔍 Each upload is scanned by <strong style="color:var(--text);margin:0 4px">Nova 2 Lite</strong> and <strong style="color:var(--text);margin:0 4px">Amazon Rekognition</strong> — results shown side‑by‑side
+    </div>
+
+    <!-- Upload zone -->
+    <div class="upload-area" id="upload-area">
+      <span class="icon">📁</span>
+      <div class="title">Drop file here or click to browse</div>
+      <div class="hint">
+        Images · Videos · Documents<br>
+        JPG, PNG, GIF, WebP &nbsp;·&nbsp; MP4, MOV, MKV, WebM, AVI, WMV, 3GP &nbsp;·&nbsp; PDF, TXT, HTML, CSV<br>
+        <span style="color:var(--caution);font-size:12px">⚠ Rekognition video: MP4 &amp; MOV (H.264) only — other formats scanned by Nova 2 Lite only</span>
+      </div>
+      <div class="limit-note">Max file size: 100 MB</div>
+      <input type="file" id="file-input" accept=".jpg,.jpeg,.png,.gif,.webp,.mp4,.mov,.mkv,.webm,.avi,.flv,.mpeg,.wmv,.3gp,.pdf,.txt,.html,.csv">
+    </div>
+
+    <!-- Rekognition video format warning -->
+    <div id="rekog-format-warn" style="display:none;align-items:center;gap:8px;padding:10px 14px;background:rgba(210,153,34,.1);border:1px solid rgba(210,153,34,.4);border-radius:var(--radius);margin-bottom:var(--gap);font-size:13px;color:var(--caution)">
+      ⚠ <strong>Rekognition note:</strong> <span id="rekog-format-warn-msg"></span>
+    </div>
+
+    <!-- Progress -->
+    <div class="progress-wrap" id="progress-wrap">
+      <div class="progress-label">
+        <span id="progress-filename">Uploading…</span>
+        <span id="progress-pct">0%</span>
+      </div>
+      <div class="progress-bar-bg"><div class="progress-bar" id="progress-bar"></div></div>
+      <div class="status-msg">
+        <div class="spinner" id="spinner"></div>
+        <span id="status-msg">Uploading…</span>
+      </div>
+    </div>
+
+    <!-- Empty state / result panel -->
+    <div class="empty-state" id="empty-state">
+      <span class="icon">🔍</span>
+      <div style="font-size:16px;font-weight:600;margin-bottom:8px">No scan selected</div>
+      <div>Upload a file or pick a scan from the sidebar</div>
+    </div>
+
+    <div class="result-panel" id="result-panel">
+
+      <!-- Header -->
+      <div class="panel-header">
+        <div class="ph-title" id="ph-title">—</div>
+        <div class="ph-badges" id="ph-badges"></div>
+        <button class="btn-clear" id="btn-clear" style="display:none"
+                onclick="deleteScan(currentScanKey, this)">
+          🗑 Clear
+        </button>
+      </div>
+
+      <!-- Media preview with bounding box overlay -->
+      <div class="media-wrap" id="media-wrap">
+        <div class="no-preview" id="no-preview">Preview not available</div>
+        <img id="preview-img" style="display:none" crossorigin="anonymous">
+        <video id="preview-video" controls style="display:none"></video>
+        <canvas id="bbox-canvas" class="bbox-canvas"></canvas>
+      </div>
+
+      <!-- Comparison grid: side-by-side model results -->
+      <div class="comparison-grid" id="comparison-grid" style="margin-bottom:var(--gap)"></div>
+
+      <!-- Raw JSON -->
+      <div style="margin-bottom:var(--gap)">
+        <div class="json-toggle" id="json-toggle" onclick="toggleJson()">▶ Show raw JSON</div>
+        <div class="json-block" id="json-block"></div>
+      </div>
+
+    </div><!-- /result-panel -->
+  </main>
+</div>
+
+<script>
+// ── Config ──────────────────────────────────────────────────────────────────
+let API_BASE = '__API_URL__';
+
+// ── State ───────────────────────────────────────────────────────────────────
+let currentScanKey  = null;
+let pollTimer       = null;
+let recentItems     = [];
+
+const MODEL_LABEL = {
+  'us.amazon.nova-2-lite-v1:0': { name: 'Nova 2 Lite',        cls: 'lite', icon: '⚡' },
+  'aws.rekognition':            { name: 'Amazon Rekognition',  cls: 'pro',  icon: '🔍' },
+};
+const ALL_MODELS = ['us.amazon.nova-2-lite-v1:0', 'aws.rekognition'];
+
+const BBOX_COLORS = [
+  '#58a6ff','#3fb950','#f0883e','#d29922',
+  '#a5d6ff','#56d364','#ffa657','#ff7b72',
+];
+
+// ── Init ─────────────────────────────────────────────────────────────────────
+(async () => {
+  await loadConfig();
+  refreshSidebar();
+  setInterval(refreshSidebar, 15000);
+})();
+
+async function loadConfig() {
+  try {
+    const r = await fetch('/config.json');
+    if (r.ok) { const c = await r.json(); if (c.apiUrl) API_BASE = c.apiUrl; }
+  } catch {}
+}
+
+// ── Upload ───────────────────────────────────────────────────────────────────
+const fileInput  = document.getElementById('file-input');
+const uploadArea = document.getElementById('upload-area');
+
+uploadArea.addEventListener('dragover',  e => { e.preventDefault(); uploadArea.classList.add('drag-over'); });
+uploadArea.addEventListener('dragleave', ()  => uploadArea.classList.remove('drag-over'));
+uploadArea.addEventListener('drop',      e => {
+  e.preventDefault();
+  uploadArea.classList.remove('drag-over');
+  if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener('change', () => { if (fileInput.files[0]) handleFile(fileInput.files[0]); });
+
+const ALLOWED_EXT = new Set([
+  'jpg','jpeg','png','gif','webp',
+  'mp4','mov','mkv','webm','avi','flv','mpeg','mpg','wmv','3gp',
+  'pdf','txt','html','csv',
+]);
+// Rekognition video supports MP4 and MOV (H.264 codec) only
+const REKOG_VIDEO_UNSUPPORTED = new Set(['mkv','webm','avi','flv','mpeg','mpg','wmv','3gp']);
+const MIME_MAP = {
+  jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',gif:'image/gif',webp:'image/webp',
+  mp4:'video/mp4',mov:'video/quicktime',mkv:'video/x-matroska',webm:'video/webm',avi:'video/x-msvideo',
+  flv:'video/x-flv',mpeg:'video/mpeg',mpg:'video/mpeg',wmv:'video/x-ms-wmv','3gp':'video/3gpp',
+  pdf:'application/pdf',txt:'text/plain',html:'text/html',csv:'text/csv',
+};
+
+function updateRekogWarn(ext) {
+  const warn = document.getElementById('rekog-format-warn');
+  const msg  = document.getElementById('rekog-format-warn-msg');
+  if (REKOG_VIDEO_UNSUPPORTED.has(ext)) {
+    msg.textContent = `.${ext.toUpperCase()} is not supported by Rekognition (MP4/MOV H.264 only) — Nova 2 Lite will still scan this file.`;
+    warn.style.display = 'flex';
+  } else {
+    warn.style.display = 'none';
+  }
+}
+
+async function handleFile(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (!ALLOWED_EXT.has(ext)) {
+    alert(`File type .${ext} is not supported.\nAllowed: images, videos, PDF, TXT, HTML, CSV`);
+    return;
+  }
+  updateRekogWarn(ext);
+  const MAX = 100 * 1024 * 1024;
+  if (file.size > MAX) {
+    alert(`File too large (${(file.size/1024/1024).toFixed(1)} MB).\nMaximum allowed: 100 MB`);
+    return;
+  }
+
+  showProgress(file.name);
+  setStatus('Requesting upload URL…', true);
+
+  try {
+    const mime = file.type || MIME_MAP[ext] || 'application/octet-stream';
+    const presignResp = await fetch(`${API_BASE}/presign?filename=${encodeURIComponent(file.name)}&type=${encodeURIComponent(mime)}`);
+    if (!presignResp.ok) throw new Error('Failed to get upload URL');
+    const { upload_url, upload_fields, key } = await presignResp.json();
+
+    setStatus('Uploading to S3…', true);
+    await uploadToS3(upload_url, upload_fields, file);
+
+    setStatus('Upload complete — waiting for scan…', true);
+    currentScanKey = key;
+    pollForResult(key);
+    refreshSidebar();
+
+  } catch (err) {
+    setStatus(`Upload failed: ${err.message}`, false);
+    console.error(err);
+  }
+}
+
+function uploadToS3(url, fields, file) {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    Object.entries(fields).forEach(([k,v]) => fd.append(k, v));
+    fd.append('file', file);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable) {
+        const pct = Math.round((e.loaded / e.total) * 100);
+        document.getElementById('progress-bar').style.width = pct + '%';
+        document.getElementById('progress-pct').textContent  = pct + '%';
+      }
+    };
+    xhr.onload  = () => (xhr.status < 300) ? resolve() : reject(new Error(`S3 error ${xhr.status}`));
+    xhr.onerror = () => reject(new Error('Network error'));
+    xhr.send(fd);
+  });
+}
+
+// ── Polling ──────────────────────────────────────────────────────────────────
+function pollForResult(key, attempts = 0) {
+  if (pollTimer) clearTimeout(pollTimer);
+  if (attempts > 60) { setStatus('Scan timed out — check back later', false); return; }
+
+  pollTimer = setTimeout(async () => {
+    // Phase 1: fetch (retry indefinitely on network/API errors)
+    let payload = null;
+    try {
+      const r = await fetch(`${API_BASE}/result?key=${key.split('/').map(encodeURIComponent).join('/')}`);
+      if (r.status === 404) {
+        const elapsed = ((attempts + 1) * 3);
+        setStatus(`Scanning with both models… (${elapsed}s elapsed)`, true);
+        pollForResult(key, attempts + 1);
+        return;
+      }
+      if (!r.ok) { pollForResult(key, attempts + 1); return; }
+      payload = await r.json();
+    } catch (e) {
+      console.warn('Poll fetch error:', e);
+      pollForResult(key, attempts + 1);
+      return;
+    }
+
+    // Phase 2: display (separate try — don't mask display bugs as network errors)
+    try {
+      displayResult(payload);
+    } catch (e) {
+      console.error('displayResult error:', e);
+      setStatus('Render error: ' + e.message + ' — see console', false);
+      return;
+    }
+
+    refreshSidebar();
+
+    if (!payload.complete) {
+      setStatus(`⚡ Nova 2 Lite done — waiting for Rekognition…`, true);
+      pollForResult(key, attempts + 1);
+      return;
+    }
+
+    const anyError = (payload.results || []).some(r => (r.flags||[]).includes('scan_error'));
+    if (anyError) {
+      setStatus('Comparison complete (one model encountered an error)', false);
+    } else {
+      setStatus('Comparison complete ✔', false);
+      hideProgress();
+    }
+  }, 3000);
+}
+
+// ── Sidebar ───────────────────────────────────────────────────────────────────
+async function refreshSidebar() {
+  try {
+    const r = await fetch(`${API_BASE}/results?limit=30`);
+    if (!r.ok) return;
+    const { items } = await r.json();
+    recentItems = items || [];
+    renderSidebar();
+  } catch {}
+}
+
+function renderSidebar() {
+  const el = document.getElementById('scan-list');
+  if (!recentItems.length) { el.innerHTML = '<div style="padding:20px 16px;color:var(--muted);font-size:13px">No scans yet</div>'; return; }
+
+  el.innerHTML = recentItems.map(it => {
+    const name    = (it.s3_key || '').split('/').pop();
+    const dt      = it.created_at ? new Date(it.created_at).toLocaleString() : '';
+    const safe    = it.overall_safe;
+    const pending = safe === null || safe === undefined;
+    const bClass  = pending ? 'pending' : (it.flags?.includes('scan_error') ? 'error' : (safe ? 'safe' : 'unsafe'));
+    const bLabel  = pending ? '⏳' : (it.flags?.includes('scan_error') ? '⚠ Error' : (safe ? '✓ Safe' : '✗ Flagged'));
+    const active  = currentScanKey === it.s3_key ? 'active' : '';
+    return `<div class="scan-item ${active}" onclick="loadScan('${it.s3_key}')">
+      <div class="si-body">
+        <div class="si-name">${esc(name)}</div>
+        <div class="si-meta">
+          <span class="badge ${bClass} sm">${bLabel}</span>
+          <span>${it.media_type || ''}</span>
+          <span style="flex:1"></span>
+          <span>${dt}</span>
+        </div>
+      </div>
+      <button class="si-del" title="Delete this scan"
+              onclick="event.stopPropagation();deleteScan('${it.s3_key}', this)">&times;</button>
+    </div>`;
+  }).join('');
+}
+
+async function deleteScan(key, triggerEl) {
+  if (!key) return;
+  if (triggerEl) { triggerEl.disabled = true; triggerEl.textContent = '⏳ Deleting…'; }
+  try {
+    const r = await fetch(`${API_BASE}/result?key=${key.split('/').map(encodeURIComponent).join('/')}`, { method: 'DELETE' });
+    console.log('DELETE', key, r.status);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  } catch(e) {
+    console.error('Delete error:', e);
+    // Still clear the UI — don't leave a zombie panel
+  }
+  // Always remove from local list + clear panel regardless of API result
+  recentItems = recentItems.filter(it => it.s3_key !== key);
+  renderSidebar();
+  if (currentScanKey === key) {
+    currentScanKey = null;
+    document.getElementById('ph-title').textContent = '—';
+    document.getElementById('ph-badges').innerHTML = '';
+    document.getElementById('btn-clear').style.display = 'none';
+    const panel = document.getElementById('result-panel');
+    panel.classList.remove('visible');
+    panel.innerHTML = '';
+  }
+  if (triggerEl) { triggerEl.disabled = false; triggerEl.innerHTML = '🗑 Clear'; }
+}
+
+async function loadScan(key) {
+  currentScanKey = key;
+  renderSidebar();
+  try {
+    const r = await fetch(`${API_BASE}/result?key=${key.split('/').map(encodeURIComponent).join('/')}`);
+    if (!r.ok) return;
+    displayResult(await r.json());
+  } catch {}
+}
+
+// ── Display result (comparison mode) ──────────────────────────────────────────
+function displayResult(payload) {
+  document.getElementById('empty-state').style.display = 'none';
+  document.getElementById('result-panel').classList.add('visible');
+
+  // payload shape: { key, preview_url, results: [{model_used, model_name, ...}], complete }
+  const results  = payload.results || [];
+  const key      = payload.key || (results[0] && results[0].s3_key) || '';
+  const name     = key.split('/').pop();
+  const mediaType = (results[0] && results[0].media_type) || '';
+  const previewUrl = payload.preview_url || (results[0] && results[0].preview_url) || '';
+
+  // Header — overall verdict: unsafe if ANY model flags it
+  const allSafe   = results.length > 0 && results.every(r => r.overall_safe === true);
+  const anyError  = results.some(r => (r.flags || []).includes('scan_error'));
+  const pending   = results.length === 0;
+  const bClass    = pending ? 'pending' : anyError ? 'error' : allSafe ? 'safe' : 'unsafe';
+  const bLabel    = pending ? '⏳ Scanning' : anyError ? '⚠ Error' : allSafe ? '✓ Safe' : '✗ Flagged';
+
+  document.getElementById('ph-title').textContent = name;
+  let badgesHtml = `<span class="badge ${bClass}">${bLabel}</span>`;
+  if (mediaType) badgesHtml += `<span class="badge" style="background:var(--surface2);color:var(--muted)">${mediaType}</span>`;
+  if (!payload.complete) badgesHtml += `<span class="badge pending" style="font-size:11px">⏳ Comparing…</span>`;
+  document.getElementById('ph-badges').innerHTML = badgesHtml;
+  document.getElementById('btn-clear').style.display = '';
+
+  // Media preview (shared — same file for both models)
+  const img       = document.getElementById('preview-img');
+  const vid       = document.getElementById('preview-video');
+  const noPreview = document.getElementById('no-preview');
+  const canvas    = document.getElementById('bbox-canvas');
+  img.style.display = 'none'; vid.style.display = 'none'; noPreview.style.display = 'none';
+  canvas.width = canvas.height = 0;
+  if (previewUrl && mediaType === 'image') {
+    img.src = previewUrl; img.style.display = 'block';
+    const objs = (results[0] && results[0].analysis && results[0].analysis.objects) || [];
+    img.onload = () => drawBboxes(img, canvas, objs);
+  } else if (previewUrl && mediaType === 'video') {
+    vid.src = previewUrl; vid.style.display = 'block';
+  } else {
+    noPreview.style.display = 'block';
+  }
+
+  // ── Comparison grid ──
+  // MODEL_LABEL and ALL_MODELS defined at top of script
+  const byModel = {};
+  for (const r of results) byModel[r.model_used] = r;
+
+  const colsHtml = ALL_MODELS.map(mid => {
+    const info = MODEL_LABEL[mid] || { name: mid, cls: 'lite', icon: '🤖' };
+    const r    = byModel[mid];
+    const colClass = r ? '' : 'pending-col';
+    const durMs  = r?.duration_ms || 0;
+    const durStr = durMs >= 60000
+      ? `${(durMs/60000).toFixed(1)}m`
+      : durMs >= 1000
+        ? `${(durMs/1000).toFixed(1)}s`
+        : durMs > 0 ? `${durMs}ms` : '';
+    const timeBadge = durStr
+      ? `<span class="badge neutral sm" style="margin-left:6px" title="Scan duration">⏱ ${durStr}</span>`
+      : '';
+    const headerBadge = r
+      ? `<span class="model-tag ${info.cls}">${info.icon} ${info.name}</span>
+         <span class="badge ${r.overall_safe ? 'safe' : (r.flags||[]).includes('scan_error') ? 'error' : 'unsafe'} sm" style="margin-left:auto">
+           ${r.overall_safe ? '✓ Safe' : (r.flags||[]).includes('scan_error') ? '⚠ Error' : '✗ Flagged'}</span>${timeBadge}`
+      : `<span class="model-tag ${info.cls}">${info.icon} ${info.name}</span>
+         <span class="badge pending sm" style="margin-left:auto">⏳ Scanning</span>`;
+
+    const body = r ? renderModelResult(r) : `<div style="padding:30px;text-align:center;color:var(--muted)">⏳ Waiting for ${info.name}…</div>`;
+
+    return `<div class="model-col ${colClass}">
+      <div class="model-col-header">${headerBadge}</div>
+      <div class="model-col-body">${body}</div>
+    </div>`;
+  }).join('');
+
+  // Place comparison grid
+  const compGrid = document.getElementById('comparison-grid');
+  if (compGrid) compGrid.innerHTML = colsHtml;
+
+  // Raw JSON
+  document.getElementById('json-block').textContent = JSON.stringify(payload, null, 2);
+  document.getElementById('json-block').classList.remove('open');
+  document.getElementById('json-toggle').textContent = '▶ Show raw JSON';
+}
+
+function renderModelResult(r) {
+  const analysis    = r.analysis || {};
+  const flags       = r.flags || [];
+
+  // Scan failed — show error card instead of empty metrics
+  if (flags.includes('scan_error')) {
+    const errMsg = r.error || 'Scan failed — see logs for details';
+    return `
+      <div class="section-card" style="margin-bottom:10px;border-left:3px solid var(--warn);padding-left:12px">
+        <div class="card-label" style="color:var(--warn)">⚠ Scan Error</div>
+        <p style="font-size:12px;color:var(--muted);margin-top:4px;word-break:break-word">${esc(errMsg)}</p>
+      </div>`;
+  }
+
+  const nsfw        = analysis.nsfw          || {};
+  const pii         = analysis.pii           || {};
+  const cs          = analysis.child_safety  || {};
+  const ocr         = analysis.text_extraction || {};
+  const objects     = analysis.objects       || [];
+  const videoSum    = analysis.video_summary || '';
+
+  // Summary
+  const summary = r.content_summary || analysis.content_summary || '';
+
+  // NSFW
+  const nsfwScore = nsfw.score || 0;
+  const nsfwPct   = Math.round(nsfwScore * 100);          // gauge bar width only
+  const nsfwLabel = nsfwScore.toFixed(3);                 // display as 0.0xx
+  const gColor    = nsfwScore < 0.3 ? 'var(--safe)' : nsfwScore < 0.6 ? 'var(--caution)' : 'var(--unsafe)';
+  const nsfwCats  = nsfw.categories_detected || [];
+
+  // PII
+  const piiTypes = pii.types_found || [];
+
+  // Child safety
+  const level  = cs.concern_level || 'none';
+  const csIcon = level === 'none' ? '✅' : level === 'low' ? '⚠️' : '🚨';
+
+  // Objects
+  const objHtml = objects.length
+    ? objects.slice(0,8).map((o,i) => {
+        const conf = Math.round((o.confidence||0)*100);
+        const col  = BBOX_COLORS[i % BBOX_COLORS.length];
+        return `<div class="obj-row">
+          <div class="obj-dot" style="background:${col}"></div>
+          <div class="obj-label">${esc(o.label||'?')}</div>
+          <div class="obj-bar-bg"><div class="obj-bar" style="width:${conf}%;background:${col}"></div></div>
+          <div class="obj-conf">${conf}%</div></div>`;
+      }).join('')
+    : '<span style="color:var(--muted);font-size:12px">None detected</span>';
+
+  return `
+    ${summary ? `<div class="section-card" style="margin-bottom:10px">
+      <div class="card-label">📝 Summary</div>
+      <p style="font-size:13px;line-height:1.6;color:var(--muted)">${esc(summary)}</p>
+    </div>` : ''}
+    <div class="section-card" style="margin-bottom:10px">
+      <div class="card-label">🔎 Object Detection</div>
+      <div class="obj-list">${objHtml}</div>
+    </div>
+    <div class="section-card" style="margin-bottom:10px">
+      <div class="card-label">🔞 NSFW / Content Safety</div>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+        <div style="flex:1;background:var(--surface2);border-radius:4px;height:6px;overflow:hidden">
+          <div style="height:100%;width:${nsfwPct}%;background:${gColor};border-radius:4px"></div>
+        </div>
+        <span style="font-size:12px;color:${gColor};font-weight:600">${nsfw.flagged?'⚠ ':'' }${nsfwLabel}</span>
+      </div>
+      <div class="tag-list">${nsfwCats.length ? nsfwCats.map(c=>`<span class="tag warn">${esc(c)}</span>`).join('') : '<span class="tag ok">✓ Clean</span>'}</div>
+    </div>
+    <div class="section-card" style="margin-bottom:10px">
+      <div class="card-label">🔒 PII Detection</div>
+      ${pii.detected && piiTypes.length
+        ? `<div class="tag-list">${piiTypes.map(t=>`<span class="tag warn">${esc(t)}</span>`).join('')}</div>
+           ${pii.details ? `<div style="margin-top:6px;font-size:12px;color:var(--muted)">${esc(pii.details)}</div>` : ''}`
+        : '<span class="tag ok">✓ No PII found</span>'}
+    </div>
+    <div class="section-card" style="margin-bottom:10px">
+      <div class="card-label">👶 Child Safety</div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span style="font-size:18px">${csIcon}</span>
+        <span style="font-size:13px;color:${level==='none'?'var(--safe)':level==='low'?'var(--caution)':'var(--unsafe)'}">
+          ${level==='none'?'No concerns':level==='low'?'Low concern':'⚠ High concern'}
+        </span>
+      </div>
+      ${cs.reasoning?`<div style="margin-top:4px;font-size:12px;color:var(--muted)">${esc(cs.reasoning)}</div>`:''}
+    </div>
+    ${ocr.text_found && ocr.content ? `
+    <div class="section-card" style="margin-bottom:10px">
+      <div class="card-label">📝 OCR / Text${ocr.language?' · '+ocr.language:''}</div>
+      <pre style="font-size:11px;color:var(--muted);white-space:pre-wrap;word-break:break-word;margin:0">${esc(ocr.content)}</pre>
+    </div>` : ''}
+    ${videoSum && r.media_type==='video' ? `
+    <div class="section-card" style="margin-bottom:10px">
+      <div class="card-label">🎥 Video Summary</div>
+      <p style="font-size:13px;color:var(--muted)">${esc(videoSum)}</p>
+    </div>` : ''}
+  `;
+}
+
+// ── Bounding boxes ────────────────────────────────────────────────────────────
+function drawBboxes(img, canvas, objects) {
+  if (!objects.length) return;
+  const rect    = img.getBoundingClientRect();
+  const W       = img.naturalWidth || img.clientWidth;
+  const H       = img.naturalHeight || img.clientHeight;
+  const dispW   = img.clientWidth;
+  const dispH   = img.clientHeight;
+
+  canvas.width  = dispW;
+  canvas.height = dispH;
+  canvas.style.width  = dispW + 'px';
+  canvas.style.height = dispH + 'px';
+
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, dispW, dispH);
+  ctx.font = 'bold 12px -apple-system,sans-serif';
+
+  objects.slice(0, 12).forEach((obj, i) => {
+    const bb  = obj.bounding_box || {};
+    if (!bb.x_pct && !bb.y_pct) return;   // skip if no coords
+    const x   = (bb.x_pct || 0) * dispW;
+    const y   = (bb.y_pct || 0) * dispH;
+    const w   = (bb.width_pct  || 0.1) * dispW;
+    const h   = (bb.height_pct || 0.1) * dispH;
+    const col = BBOX_COLORS[i % BBOX_COLORS.length];
+    const conf = Math.round((obj.confidence || 0) * 100);
+
+    ctx.strokeStyle = col;
+    ctx.lineWidth   = 2;
+    ctx.strokeRect(x, y, w, h);
+
+    // Label background
+    const label  = `${obj.label || '?'} ${conf}%`;
+    const tw     = ctx.measureText(label).width + 8;
+    const th     = 18;
+    const ly     = y > th + 2 ? y - th : y + h;
+
+    ctx.fillStyle = col;
+    ctx.fillRect(x, ly, tw, th);
+    ctx.fillStyle = '#000';
+    ctx.fillText(label, x + 4, ly + 13);
+  });
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function showProgress(filename) {
+  document.getElementById('progress-wrap').classList.add('visible');
+  document.getElementById('progress-filename').textContent = filename;
+  document.getElementById('progress-bar').style.width = '0';
+  document.getElementById('progress-pct').textContent  = '0%';
+}
+function hideProgress() { document.getElementById('progress-wrap').classList.remove('visible'); }
+function setStatus(msg, spinning) {
+  document.getElementById('status-msg').textContent = msg;
+  document.getElementById('spinner').style.display   = spinning ? 'block' : 'none';
+}
+function toggleJson() {
+  const b = document.getElementById('json-block');
+  const t = document.getElementById('json-toggle');
+  b.classList.toggle('open');
+  t.textContent = b.classList.contains('open') ? '▼ Hide raw JSON' : '▶ Show raw JSON';
+}
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+version = 0.1
+
+[default.build.parameters]
+template_file = "template.yaml"
+
+[default.deploy.parameters]
+stack_name = "nova-content-scanner"
+s3_prefix = "nova-content-scanner"
+region = "us-east-1"
+confirm_changeset = false
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "Environment=poc AlertEmail= ProjectName=nova-content-scanner Owner=arik ProvisionedConcurrency=1"
+resolve_s3 = true

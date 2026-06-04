@@ -1,0 +1,473 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Nova Content Scanner — POC for image/video analysis using Amazon Nova Lite.
+  Includes public frontend with CloudFront, presigned upload API, and content moderation pipeline.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: "Email for flagged content alerts (leave blank to skip)"
+  Environment:
+    Type: String
+    Default: poc
+    AllowedValues: [poc, dev, prod]
+  ProjectName:
+    Type: String
+    Default: nova-content-scanner
+  Owner:
+    Type: String
+    Default: arik
+  ProvisionedConcurrency:
+    Type: Number
+    Default: 1
+    MinValue: 0
+
+Conditions:
+  HasAlertEmail:            !Not [!Equals [!Ref AlertEmail, ""]]
+  HasProvisionedConcurrency: !Not [!Equals [!Ref ProvisionedConcurrency, 0]]
+
+Globals:
+  Function:
+    Runtime: python3.9
+    Architectures: [arm64]
+    Timeout: 600
+    MemorySize: 512
+    Tags:
+      Project:     !Ref ProjectName
+      Environment: !Ref Environment
+      Owner:       !Ref Owner
+      ManagedBy:   sam
+      CostCenter:  !Sub "${ProjectName}-${Environment}"
+    Environment:
+      Variables:
+        RESULTS_TABLE:  !Ref ResultsTable
+        SNS_TOPIC_ARN:  !Ref AlertsTopic
+        ACCOUNT_ID:     !Ref AWS::AccountId
+        MODEL_ID:       us.amazon.nova-2-lite-v1:0
+        LOG_LEVEL:      INFO
+
+Resources:
+
+  # ─────────────────────────────────────────────
+  # Resource Group — POC asset view
+  # ─────────────────────────────────────────────
+  PocResourceGroup:
+    Type: AWS::ResourceGroups::Group
+    Properties:
+      Name: !Sub "${ProjectName}-${Environment}"
+      Description: !Sub "Resources for ${ProjectName} POC env ${Environment}"
+      ResourceQuery:
+        Type: TAG_FILTERS_1_0
+        Query:
+          ResourceTypeFilters: [AWS::AllSupported]
+          TagFilters:
+            - Key: Project
+              Values: [!Ref ProjectName]
+            - Key: Environment
+              Values: [!Ref Environment]
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Owner
+          Value: !Ref Owner
+
+  # ─────────────────────────────────────────────
+  # S3: Uploads bucket (private — no public access)
+  # ─────────────────────────────────────────────
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "nova-scanner-uploads-${AWS::AccountId}-${Environment}"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Sub "${ProjectName}-${Environment}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls:        true
+        BlockPublicPolicy:      true
+        IgnorePublicAcls:       true
+        RestrictPublicBuckets:  true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ["*"]
+            AllowedMethods: [PUT, POST, GET, HEAD]
+            AllowedOrigins: ["*"]
+            MaxAge: 3600
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireUploadsAfter90Days
+            Status: Enabled
+            Prefix: uploads/
+            ExpirationInDays: 90
+
+  # ─────────────────────────────────────────────
+  # S3: Frontend hosting bucket (private — served via CloudFront OAC)
+  # ─────────────────────────────────────────────
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "nova-scanner-frontend-${AWS::AccountId}-${Environment}"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Owner
+          Value: !Ref Owner
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls:        true
+        BlockPublicPolicy:      true
+        IgnorePublicAcls:       true
+        RestrictPublicBuckets:  true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: Distribution
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+
+  # ─────────────────────────────────────────────
+  # CloudFront: OAC + Distribution
+  # ─────────────────────────────────────────────
+  FrontendOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name:                          !Sub "${ProjectName}-${Environment}-oac"
+        OriginAccessControlOriginType: s3
+        SigningBehavior:               always
+        SigningProtocol:               sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Owner
+          Value: !Ref Owner
+      DistributionConfig:
+        Comment:           !Sub "${ProjectName} ${Environment} frontend"
+        DefaultRootObject: index.html
+        Enabled:           true
+        HttpVersion:       http2and3
+        PriceClass:        PriceClass_100
+        CustomErrorResponses:
+          - ErrorCode:          403
+            ResponseCode:       200
+            ResponsePagePath:   /index.html
+          - ErrorCode:          404
+            ResponseCode:       200
+            ResponsePagePath:   /index.html
+        Origins:
+          - Id:         frontend-s3
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            S3OriginConfig: {}
+            OriginAccessControlId: !GetAtt FrontendOAC.Id
+        DefaultCacheBehavior:
+          TargetOriginId:       frontend-s3
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:       [GET, HEAD, OPTIONS]
+          CachedMethods:        [GET, HEAD]
+          Compress:             true
+          # Managed-CachingOptimized
+          CachePolicyId:        658327ea-f89d-4fab-a63d-7e88639e58f6
+
+  # ─────────────────────────────────────────────
+  # DynamoDB: Scan results
+  # ─────────────────────────────────────────────
+  ResultsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "nova-scanner-results-${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Owner
+          Value: !Ref Owner
+        - Key: CostCenter
+          Value: !Sub "${ProjectName}-${Environment}"
+      AttributeDefinitions:
+        - AttributeName: scan_id
+          AttributeType: S
+        - AttributeName: scan_date
+          AttributeType: S
+        - AttributeName: flagged
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: scan_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: date-gsi
+          KeySchema:
+            - AttributeName: scan_date
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: flagged-gsi
+          KeySchema:
+            - AttributeName: flagged
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled:       true
+
+  # ─────────────────────────────────────────────
+  # SNS: Alerts for flagged content
+  # ─────────────────────────────────────────────
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "nova-scanner-alerts-${Environment}"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Owner
+          Value: !Ref Owner
+
+  AlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn:  !Ref AlertsTopic
+      Protocol:  email
+      Endpoint:  !Ref AlertEmail
+
+  # ─────────────────────────────────────────────
+  # HTTP API: Public-facing API (no auth — presign + results)
+  # ─────────────────────────────────────────────
+  ScannerHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowMethods: [GET, DELETE, OPTIONS]
+        AllowHeaders: [Content-Type, X-Amz-Date, Authorization]
+      Tags:
+        Project:     !Ref ProjectName
+        Environment: !Ref Environment
+        Owner:       !Ref Owner
+
+  # ─────────────────────────────────────────────
+  # Lambda: Public API (presign + results)
+  # ─────────────────────────────────────────────
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "nova-scanner-api-${Environment}"
+      CodeUri:      api/
+      Handler:      handler.lambda_handler
+      Timeout:      10
+      Description:  Public API — presigned upload URLs and scan results
+      Environment:
+        Variables:
+          UPLOADS_BUCKET: !Sub "nova-scanner-uploads-${AWS::AccountId}-${Environment}"
+      Events:
+        PresignEvent:
+          Type: HttpApi
+          Properties:
+            Path:   /presign
+            Method: GET
+            ApiId:  !Ref ScannerHttpApi
+        ResultEvent:
+          Type: HttpApi
+          Properties:
+            Path:   /result
+            Method: GET
+            ApiId:  !Ref ScannerHttpApi
+        ResultsEvent:
+          Type: HttpApi
+          Properties:
+            Path:   /results
+            Method: GET
+            ApiId:  !Ref ScannerHttpApi
+        OptionsPresign:
+          Type: HttpApi
+          Properties:
+            Path:   /presign
+            Method: OPTIONS
+            ApiId:  !Ref ScannerHttpApi
+        DeleteResult:
+          Type: HttpApi
+          Properties:
+            Path:   /result
+            Method: DELETE
+            ApiId:  !Ref ScannerHttpApi
+        OptionsResult:
+          Type: HttpApi
+          Properties:
+            Path:   /result
+            Method: OPTIONS
+            ApiId:  !Ref ScannerHttpApi
+        OptionsResults:
+          Type: HttpApi
+          Properties:
+            Path:   /results
+            Method: OPTIONS
+            ApiId:  !Ref ScannerHttpApi
+        ModelsEvent:
+          Type: HttpApi
+          Properties:
+            Path:   /models
+            Method: GET
+            ApiId:  !Ref ScannerHttpApi
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Sub "nova-scanner-uploads-${AWS::AccountId}-${Environment}"
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:DeleteObject
+              Resource: !Sub "arn:aws:s3:::nova-scanner-uploads-${AWS::AccountId}-${Environment}/uploads/*"
+            - Effect: Allow
+              Action: s3:GeneratePresignedPost
+              Resource: !Sub "arn:aws:s3:::nova-scanner-uploads-${AWS::AccountId}-${Environment}/uploads/*"
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ResultsTable
+
+  # ─────────────────────────────────────────────
+  # Lambda: Content scanner (S3-triggered)
+  # ─────────────────────────────────────────────
+  ScannerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "nova-content-scanner-${Environment}"
+      CodeUri:      scanner/
+      Handler:      handler.lambda_handler
+      Description:  Scans images/videos with Amazon Nova Lite for content moderation
+      ReservedConcurrentExecutions: 10
+      AutoPublishAlias: live
+      ProvisionedConcurrencyConfig:
+        Fn::If:
+          - HasProvisionedConcurrency
+          - ProvisionedConcurrentExecutions: !Ref ProvisionedConcurrency
+          - !Ref AWS::NoValue
+      Events:
+        S3Upload:
+          Type: S3
+          Properties:
+            Bucket: !Ref UploadsBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: uploads/
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Sub "nova-scanner-uploads-${AWS::AccountId}-${Environment}"
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ResultsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertsTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - rekognition:DetectLabels
+                - rekognition:DetectModerationLabels
+                - rekognition:DetectText
+                - rekognition:DetectFaces
+                - rekognition:StartLabelDetection
+                - rekognition:GetLabelDetection
+                - rekognition:StartContentModeration
+                - rekognition:GetContentModeration
+              Resource: "*"
+
+# ─────────────────────────────────────────────
+# Outputs
+# ─────────────────────────────────────────────
+Outputs:
+  FrontendUrl:
+    Description: "Public frontend URL"
+    Value:        !Sub "https://${Distribution.DomainName}"
+    Export:
+      Name: !Sub "${AWS::StackName}-FrontendUrl"
+
+  ApiUrl:
+    Description: "HTTP API base URL"
+    Value:        !Sub "https://${ScannerHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+    Export:
+      Name: !Sub "${AWS::StackName}-ApiUrl"
+
+  FrontendBucket:
+    Description: "S3 bucket for frontend assets"
+    Value:        !Ref FrontendBucket
+    Export:
+      Name: !Sub "${AWS::StackName}-FrontendBucket"
+
+  UploadsBucket:
+    Description: "Upload files here under the uploads/ prefix"
+    Value:        !Ref UploadsBucket
+    Export:
+      Name: !Sub "${AWS::StackName}-UploadsBucket"
+
+  ResultsTable:
+    Description: "DynamoDB table holding all scan results"
+    Value:        !Ref ResultsTable
+    Export:
+      Name: !Sub "${AWS::StackName}-ResultsTable"
+
+  AlertsTopic:
+    Description: "SNS topic for flagged content alerts"
+    Value:        !Ref AlertsTopic
+
+  ScannerFunction:
+    Description: "Scanner Lambda ARN"
+    Value:        !GetAtt ScannerFunction.Arn
+
+  DistributionId:
+    Description: "CloudFront distribution ID (for cache invalidation)"
+    Value:        !Ref Distribution
